@@ -434,6 +434,21 @@ describe("fourth review", () => {
     await readCodex(src("codex", "codex", codexDir("cx-flat", [tc({ input_tokens: 1000, cached_input_tokens: 100, output_tokens: 0 }, "2026-10-06T10:00:01Z"), tc({ input_tokens: 200, output_tokens: 0 }, "2026-10-06T10:00:02Z")])), c, () => {});
     expect(c.usage.reduce((a, u) => a + u.input + u.cacheRead, 0)).toBe(1200);
   });
+  it("counts Codex per-event usage once across dips, rebounds and replays", async () => {
+    const usage = (input_tokens: number, cached_input_tokens: number, output_tokens: number) => ({ input_tokens, cached_input_tokens, output_tokens });
+    const dip = { total_token_usage: usage(960, 765, 31), last_token_usage: usage(70, 60, 1) };
+    const events = [
+      { total_token_usage: usage(1000, 800, 30), last_token_usage: usage(1000, 800, 30) },
+      dip,
+      { total_token_usage: usage(1110, 880, 36), last_token_usage: usage(80, 50, 5) },
+      dip,
+      { total_token_usage: usage(1120, 884, 37) },
+      { total_token_usage: usage(1000, 800, 30), last_token_usage: { input_tokens: 12, output_tokens: 3 } },
+    ].map((info, i) => ({ timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-dip", events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[200, 800, 30], [10, 60, 1], [30, 50, 5], [6, 4, 1], [12, 0, 3]]);
+  });
   it("keeps cursor counters a partial row leaves out", async () => {
     const dir = join(root, "cursor-partial");
     mkdirSync(dir, { recursive: true });

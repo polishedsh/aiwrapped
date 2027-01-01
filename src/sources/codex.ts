@@ -133,6 +133,7 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
   let model = "gpt";
   let byAgent = false;
   let prev: Totals = { input: 0, cached: 0, output: 0 };
+  const seenUsage = new Set<string>();
   const seq: Turn[] = [];
   const r: Rollout = { id: file, file, source, prompts: 0, tokens: 0, records: 0, messages: [], usage: [], tools: [], edits: [] };
   try {
@@ -162,13 +163,22 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
           if (!isInjected(text)) seq.push({ kind: "event", ts, text });
         }
         if (p.type === "token_count") {
-          const raw = totals(obj(p.info)?.total_token_usage);
+          const info = obj(p.info);
+          const raw = totals(info?.total_token_usage);
           if (!raw) return;
-          if (raw.input < prev.input || raw.output < prev.output || (raw.cached !== null && raw.cached < prev.cached)) prev = { input: 0, cached: 0, output: 0 };
+          const last = totals(info?.last_token_usage);
+          if (last) {
+            const key = JSON.stringify([raw, last]);
+            if (seenUsage.has(key)) return;
+            seenUsage.add(key);
+          } else if (raw.input < prev.input || raw.output < prev.output || (raw.cached !== null && raw.cached < prev.cached)) {
+            prev = { input: 0, cached: 0, output: 0 };
+          }
           const now: Totals = { input: raw.input, output: raw.output, cached: raw.cached ?? prev.cached };
-          const dIn = now.input - prev.input;
-          const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
-          if (within) r.usage.push({ ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output: now.output - prev.output });
+          const dIn = last?.input ?? now.input - prev.input;
+          const dCached = Math.min(dIn, last?.cached ?? Math.max(0, now.cached - prev.cached));
+          const output = last?.output ?? now.output - prev.output;
+          if (within) r.usage.push({ ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output });
           prev = now;
         }
         return;
