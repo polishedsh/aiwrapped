@@ -36,6 +36,71 @@ function totals(v: unknown): { input: number; output: number; cached: number | n
   return { input, output, cached: count(t?.cached_input_tokens) };
 }
 
+function rolloutUsage() {
+  const zero = { input: 0, cached: 0, output: 0 };
+  const seen = new Map<string, number>();
+  let epoch = 0;
+  let previous: Totals | null = null;
+  let previousLast: ReturnType<typeof totals> = null;
+  let baseline = { ...zero };
+  let credited = { ...zero };
+
+  return (info: Json | undefined) => {
+    const total = totals(info?.total_token_usage);
+    if (!total) return null;
+    const last = totals(info?.last_token_usage);
+    const empty = last && !total.input && !total.output && !last.input && !last.output;
+    const repeated = last && last.input === previousLast?.input && last.output === previousLast.output && last.cached === previousLast.cached;
+    const dipped = previous && (total.input < previous.input || total.output < previous.output ||
+      (total.cached !== null && total.cached < previous.cached));
+    const key = last && JSON.stringify([total, last]);
+    if (key && last && seen.has(key)) {
+      const continues = previous && total.input === previous.input + last.input && total.output === previous.output + last.output;
+      if (seen.get(key) === epoch || !continues) return null;
+    }
+    const bothFell = previous && total.input < previous.input && total.output < previous.output;
+    const cacheMatches = last && total.cached === last.cached;
+    const restarted = previous && last && (total.input !== previous.input || total.output !== previous.output) &&
+      total.input === last.input && total.output === last.output &&
+      (bothFell ? !repeated || cacheMatches : !repeated && cacheMatches);
+    if ((dipped && !last) || restarted || empty) {
+      epoch++;
+      previous = null;
+      previousLast = null;
+      baseline = { ...zero };
+      credited = { ...zero };
+      if (empty) return null;
+    }
+    if (key) seen.set(key, epoch);
+
+    const event = repeated || (last?.input === 0 && last.output === 0) ? null : last;
+    const delta = (field: keyof Totals, value: number) => {
+      const amount = event?.[field];
+      if (amount == null) return Math.max(0, value - baseline[field]);
+      if (!previous || dipped) return amount;
+      if (previous[field] < credited[field]) return Math.max(amount, value - credited[field]);
+      return value - previous[field];
+    };
+    const input = delta("input", total.input);
+    const output = delta("output", total.output);
+    const matching = last && input === last.input && output === last.output;
+    const cacheDelta = total.cached === null
+      ? (event || matching ? last?.cached ?? 0 : 0)
+      : restarted ? total.cached : delta("cached", total.cached);
+    const cached = Math.min(input, cacheDelta);
+    const now = { ...total, cached: total.cached ?? baseline.cached + cached };
+
+    const usage = { input, output, cached };
+    for (const field of ["input", "output", "cached"] as const) {
+      credited[field] = Math.max(now[field], (event ? credited : baseline)[field] + usage[field]);
+      baseline[field] = now[field] < baseline[field] ? credited[field] : now[field];
+    }
+    previous = now;
+    previousLast = last;
+    return { input: input - cached, output, cacheRead: cached, cacheWrite: 0 };
+  };
+}
+
 const MIRROR_MS = 10_000;
 
 type Turn = { kind: "event" | "item"; ts: number; text: string } | { kind: "boundary" };
@@ -132,7 +197,7 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
   let proj: string | null = null;
   let model = "gpt";
   let byAgent = false;
-  let prev: Totals = { input: 0, cached: 0, output: 0 };
+  const usage = rolloutUsage();
   const seq: Turn[] = [];
   const r: Rollout = { id: file, file, source, prompts: 0, tokens: 0, records: 0, messages: [], usage: [], tools: [], edits: [] };
   try {
@@ -162,14 +227,8 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
           if (!isInjected(text)) seq.push({ kind: "event", ts, text });
         }
         if (p.type === "token_count") {
-          const raw = totals(obj(p.info)?.total_token_usage);
-          if (!raw) return;
-          if (raw.input < prev.input || raw.output < prev.output || (raw.cached !== null && raw.cached < prev.cached)) prev = { input: 0, cached: 0, output: 0 };
-          const now: Totals = { input: raw.input, output: raw.output, cached: raw.cached ?? prev.cached };
-          const dIn = now.input - prev.input;
-          const dCached = Math.min(dIn, Math.max(0, now.cached - prev.cached));
-          if (within) r.usage.push({ ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output: now.output - prev.output });
-          prev = now;
+          const delta = usage(obj(p.info));
+          if (within && delta) r.usage.push({ ts, model, ...delta });
         }
         return;
       }
