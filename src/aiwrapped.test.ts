@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { strToU8, zipSync } from "fflate";
 import { Resvg } from "@resvg/resvg-js";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PALETTE, buildCards, promptSeries, roastSquare, totalCard } from "./cards/cards.js";
 import { APPLE_EMOJI_FONT, EMOJI, EMOJI_DIR, bufferReader, emojiFontSource, emojiUrl, extractSbixPngs, isWellFormedPng, resetEmojiCache } from "./cards/emoji.js";
 import { covers, measure } from "./cards/fonts.js";
@@ -52,6 +52,7 @@ function writeClaude(dir: string, session: string, rows: unknown[]) {
 beforeAll(() => {
   mkdirSync(home, { recursive: true });
   process.env.HOME = home;
+  vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
   delete process.env.CLAUDE_CONFIG_DIR;
   delete process.env.CODEX_HOME;
   delete process.env.VIBE_HOME;
@@ -158,6 +159,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
   process.env.HOME = realHome;
   rmSync(root, { recursive: true, force: true });
 });
