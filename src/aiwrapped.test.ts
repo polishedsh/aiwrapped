@@ -449,6 +449,19 @@ describe("fourth review", () => {
     await readCodex(src("codex", "codex", codexDir("cx-dip", events)), c, () => {});
     expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[200, 800, 30], [10, 60, 1], [30, 50, 5], [6, 4, 1], [12, 0, 3]]);
   });
+  it.each(["stale", "zero"])("uses rising Codex totals when the last usage is %s", async (kind) => {
+    const first = { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 30 };
+    const events = [
+      { total_token_usage: first, last_token_usage: first },
+      {
+        total_token_usage: { input_tokens: 6000, cached_input_tokens: 2000, output_tokens: 70 },
+        last_token_usage: kind === "stale" ? first : { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 },
+      },
+    ].map((info, i) => ({ timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir(`cx-${kind}`, events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[200, 800, 30], [3800, 1200, 40]]);
+  });
   it("keeps cursor counters a partial row leaves out", async () => {
     const dir = join(root, "cursor-partial");
     mkdirSync(dir, { recursive: true });

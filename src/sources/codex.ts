@@ -133,6 +133,7 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
   let model = "gpt";
   let byAgent = false;
   let prev: Totals = { input: 0, cached: 0, output: 0 };
+  let previousLast: ReturnType<typeof totals> = null;
   const seenUsage = new Set<string>();
   const seq: Turn[] = [];
   const r: Rollout = { id: file, file, source, prompts: 0, tokens: 0, records: 0, messages: [], usage: [], tools: [], edits: [] };
@@ -171,15 +172,21 @@ async function readRollout(file: string, source: Source, inWindow: (ts: number) 
             const key = JSON.stringify([raw, last]);
             if (seenUsage.has(key)) return;
             seenUsage.add(key);
-          } else if (raw.input < prev.input || raw.output < prev.output || (raw.cached !== null && raw.cached < prev.cached)) {
-            prev = { input: 0, cached: 0, output: 0 };
           }
+          const dipped = raw.input < prev.input || raw.output < prev.output || (raw.cached !== null && raw.cached < prev.cached);
+          if (dipped && !last) prev = { input: 0, cached: 0, output: 0 };
+          const stale = last && (
+            (last.input === 0 && last.output === 0) ||
+            (last.input === previousLast?.input && last.output === previousLast.output && last.cached === previousLast.cached)
+          );
+          const eventUsage = stale && !dipped ? null : last;
           const now: Totals = { input: raw.input, output: raw.output, cached: raw.cached ?? prev.cached };
-          const dIn = last?.input ?? now.input - prev.input;
-          const dCached = Math.min(dIn, last?.cached ?? Math.max(0, now.cached - prev.cached));
-          const output = last?.output ?? now.output - prev.output;
+          const dIn = eventUsage?.input ?? now.input - prev.input;
+          const dCached = Math.min(dIn, eventUsage?.cached ?? Math.max(0, now.cached - prev.cached));
+          const output = eventUsage?.output ?? now.output - prev.output;
           if (within) r.usage.push({ ts, model, input: dIn - dCached, cacheRead: dCached, cacheWrite: 0, output });
           prev = now;
+          previousLast = last;
         }
         return;
       }
