@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { strToU8, zipSync } from "fflate";
 import { Resvg } from "@resvg/resvg-js";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { PALETTE, buildCards, promptSeries, roastSquare, totalCard } from "./cards/cards.js";
 import { APPLE_EMOJI_FONT, EMOJI, EMOJI_DIR, bufferReader, emojiFontSource, emojiUrl, extractSbixPngs, isWellFormedPng, resetEmojiCache } from "./cards/emoji.js";
 import { covers, measure } from "./cards/fonts.js";
@@ -52,6 +52,7 @@ function writeClaude(dir: string, session: string, rows: unknown[]) {
 beforeAll(() => {
   mkdirSync(home, { recursive: true });
   process.env.HOME = home;
+  vi.stubEnv("XDG_CONFIG_HOME", join(home, ".config"));
   delete process.env.CLAUDE_CONFIG_DIR;
   delete process.env.CODEX_HOME;
   delete process.env.VIBE_HOME;
@@ -158,6 +159,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
   process.env.HOME = realHome;
   rmSync(root, { recursive: true, force: true });
 });
@@ -945,9 +947,9 @@ describe("stats and cards", () => {
     const a = (await run()).w;
     const b = (await run()).w;
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
-    expect(a.activeDays).toBe(7);
-    expect(a.toolCount).toBe(5);
-    expect(a.accountCount).toBe(5);
+    expect(a.activeDays).toBe(8);
+    expect(a.toolCount).toBe(6);
+    expect(a.accountCount).toBe(6);
   });
   it("merges machines into one total", async () => {
     const a = (await run(["claude-code", "codex"])).w;
@@ -1054,7 +1056,7 @@ describe("stats and cards", () => {
   });
 
   it("groups the tools card by tool and never claims an account count it can't know", async () => {
-    const { w } = await run();
+    const { w } = await run(["claude-code", "codex", "cursor", "chatgpt", "claude-ai"]);
     const tools = (x: Wrapped) => buildCards(x, { roast: false, hideProjects: false, today: 334 }).find((c) => c.slug === "tools")?.svg ?? "";
     // Two config dirs per tool: one row per tool, a quiet install count, no "#1" / "#2" duplicates and no overflow line.
     const doubled = [...w.sources.map((s) => ({ ...s, share: s.share / 2 })), ...w.sources.map((s) => ({ ...s, id: s.id + "-copy", share: s.share / 2 }))];
@@ -1092,6 +1094,17 @@ describe("stats and cards", () => {
     expect(svg).toContain(">5 installs<");
     expect(svg).toContain(">6 installs<");
     expect(svg).not.toMatch(/3 accounts|>[^<]*#\d/);
+  });
+
+  it("counts all six tools but shows only the five with the largest shares", async () => {
+    const { w } = await run();
+    const sharePerSource = { vibe: 0.3, codex: 0.25, cursor: 0.2, "claude-code": 0.06, chatgpt: 0.08, "claude-ai": 0.05 };
+    const sources = w.sources.map((s) => ({ ...s, share: sharePerSource[s.tool] }));
+    const svg = buildCards({ ...w, sources }, { roast: false, hideProjects: false, today: 334 }).find((c) => c.slug === "tools")?.svg ?? "";
+    expect(svg).toContain(">6 tools<");
+    expect(svg).toContain(">Mistral Vibe<");
+    expect(svg).not.toContain(">Claude<");
+    expect(svg.match(/>\d+%</g)).toEqual([">30%<", ">25%<", ">20%<", ">12%<", ">8%<"]);
   });
 
   it("draws the replies ratio as one person for you and one robot per reply", async () => {
