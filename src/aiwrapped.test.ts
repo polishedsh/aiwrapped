@@ -464,6 +464,51 @@ describe("fourth review", () => {
     await readCodex(src("codex", "codex", codexDir(`cx-${kind}`, events)), c, () => {});
     expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[200, 800, 30], [3800, 1200, 40]]);
   });
+  it.each([
+    { name: "reset", snapshots: [[100, 100], [200, 100], [0], [100, 100], [200, 100]], expected: [100, 100, 100, 100] },
+    { name: "gap", snapshots: [[100, 100], [500, 20]], expected: [100, 400] },
+    { name: "rebound", snapshots: [[1000, 1000], [900, 50], [1100]], expected: [1000, 50, 50] },
+    { name: "stale after gap", snapshots: [[100, 100], [150], [160, 100]], expected: [100, 50, 10] },
+  ])("accounts for a Codex $name without losing or replaying input", async ({ name, snapshots, expected }) => {
+    const events = snapshots.map(([total, last], i) => ({
+      timestamp: `2026-10-06T10:00:0${i}Z`,
+      type: "event_msg",
+      payload: { type: "token_count", info: {
+        total_token_usage: { input_tokens: total, output_tokens: 0 },
+        last_token_usage: last === undefined ? undefined : { input_tokens: last, output_tokens: 0 },
+      } },
+    }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir(`cx-snapshots-${name}`, events)), c, () => {});
+    expect(c.usage.map((u) => u.input)).toEqual(expected);
+  });
+  it.each(["zero", "repeated"])("counts Codex progress when cache drops and last usage is %s", async (kind) => {
+    const first = { input_tokens: 100, cached_input_tokens: 80, output_tokens: 10 };
+    const events = [
+      { total_token_usage: first, last_token_usage: first },
+      {
+        total_token_usage: { input_tokens: 140, cached_input_tokens: 70, output_tokens: 15 },
+        last_token_usage: kind === "repeated" ? first : { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 },
+      },
+    ].map((info, i) => ({ timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir(`cx-cache-${kind}`, events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[20, 80, 10], [40, 0, 5]]);
+  });
+  it.each([
+    { name: "continuation", start: [100, 20, 10], middle: [200, undefined, 20], middleCache: 80, end: [300, 110, 30], expected: [[80, 20, 10], [20, 80, 10], [90, 10, 10]] },
+    { name: "new epoch", start: [1000, 800, 100], middle: [100, undefined, 10], middleCache: 0, end: [200, 0, 20], expected: [[200, 800, 100], [100, 0, 10], [100, 0, 10]] },
+  ])("tracks a missing Codex cache total through a $name", async ({ name, start, middle, middleCache, end, expected }) => {
+    const usage = ([input_tokens, cached_input_tokens, output_tokens]: (number | undefined)[]) => ({ input_tokens, cached_input_tokens, output_tokens });
+    const events = [
+      { total_token_usage: usage(start) },
+      { total_token_usage: usage(middle), last_token_usage: usage([100, middleCache, 10]) },
+      { total_token_usage: usage(end) },
+    ].map((info, i) => ({ timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir(`cx-cache-${name}`, events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual(expected);
+  });
   it("keeps cursor counters a partial row leaves out", async () => {
     const dir = join(root, "cursor-partial");
     mkdirSync(dir, { recursive: true });
