@@ -464,11 +464,26 @@ describe("fourth review", () => {
     await readCodex(src("codex", "codex", codexDir(`cx-${kind}`, events)), c, () => {});
     expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[200, 800, 30], [3800, 1200, 40]]);
   });
+  it("counts a larger first request after a Codex restart but skips replays from either run", async () => {
+    const first = { input_tokens: 10000, cached_input_tokens: 4000, output_tokens: 200 };
+    const resumed = { input_tokens: 21000, cached_input_tokens: 9000, output_tokens: 1000 };
+    const events = [first, resumed, first, resumed].map((usage, i) => ({
+      timestamp: `2026-10-06T10:00:0${i}Z`,
+      type: "event_msg",
+      payload: { type: "token_count", info: { total_token_usage: usage, last_token_usage: usage } },
+    }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-restart-replay", events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[6000, 4000, 200], [12000, 9000, 1000]]);
+  });
   it.each([
     { name: "reset", snapshots: [[100, 100], [200, 100], [0], [100, 100], [200, 100]], expected: [100, 100, 100, 100] },
     { name: "gap", snapshots: [[100, 100], [500, 20]], expected: [100, 400] },
     { name: "rebound", snapshots: [[1000, 1000], [900, 50], [1100]], expected: [1000, 50, 50] },
     { name: "stale after gap", snapshots: [[100, 100], [150], [160, 100]], expected: [100, 50, 10] },
+    { name: "old replay after reset", snapshots: [[100, 100], [200, 100], [0], [50, 50], [200, 100], [60, 10]], expected: [100, 100, 50, 10] },
+    { name: "partial recovery", snapshots: [[100, 100], [90, 5], [106, 10], [120, 5]], expected: [100, 5, 10, 5] },
+    { name: "reset with flat output", snapshots: [[100, 100], [50, 50], [200]], expected: [100, 50, 150] },
   ])("accounts for a Codex $name without losing or replaying input", async ({ name, snapshots, expected }) => {
     const events = snapshots.map(([total, last], i) => ({
       timestamp: `2026-10-06T10:00:0${i}Z`,
@@ -481,6 +496,18 @@ describe("fourth review", () => {
     const c = new Collector(window);
     await readCodex(src("codex", "codex", codexDir(`cx-snapshots-${name}`, events)), c, () => {});
     expect(c.usage.map((u) => u.input)).toEqual(expected);
+  });
+  it("ignores a zero Codex snapshot between positive totals", async () => {
+    const first = { input_tokens: 100, output_tokens: 10 };
+    const zero = { input_tokens: 0, output_tokens: 0 };
+    const events = [
+      { total_token_usage: first, last_token_usage: first },
+      { total_token_usage: zero, last_token_usage: zero },
+      { total_token_usage: { input_tokens: 110, output_tokens: 11 }, last_token_usage: { input_tokens: 10, output_tokens: 1 } },
+    ].map((info, i) => ({ timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-zero-snapshot", events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.output])).toEqual([[100, 10], [10, 1]]);
   });
   it.each(["zero", "repeated"])("counts Codex progress when cache drops and last usage is %s", async (kind) => {
     const first = { input_tokens: 100, cached_input_tokens: 80, output_tokens: 10 };
@@ -508,6 +535,17 @@ describe("fourth review", () => {
     const c = new Collector(window);
     await readCodex(src("codex", "codex", codexDir(`cx-cache-${name}`, events)), c, () => {});
     expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual(expected);
+  });
+  it("does not reuse stale Codex cache usage while the cumulative cache is omitted", async () => {
+    const first = { input_tokens: 100, cached_input_tokens: 20, output_tokens: 10 };
+    const events = [
+      { total_token_usage: first, last_token_usage: first },
+      { total_token_usage: { input_tokens: 120, output_tokens: 12 }, last_token_usage: first },
+      { total_token_usage: { input_tokens: 130, cached_input_tokens: 20, output_tokens: 13 }, last_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 1 } },
+    ].map((info, i) => ({ timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-cache-omission", events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[80, 20, 10], [20, 0, 2], [10, 0, 1]]);
   });
   it("keeps cursor counters a partial row leaves out", async () => {
     const dir = join(root, "cursor-partial");

@@ -38,42 +38,50 @@ function totals(v: unknown): { input: number; output: number; cached: number | n
 
 function rolloutUsage() {
   const zero = { input: 0, cached: 0, output: 0 };
-  const seen = new Set<string>();
+  const seen = new Map<string, number>();
+  let epoch = 0;
   let previous: Totals | null = null;
   let previousLast: ReturnType<typeof totals> = null;
   let covered: Totals | null = null;
+  let recovering = false;
 
   return (info: Json | undefined) => {
     const total = totals(info?.total_token_usage);
     if (!total) return null;
     const last = totals(info?.last_token_usage);
+    if (last && !total.input && !total.output && !last.input && !last.output) return null;
     const dipped = previous && (total.input < previous.input || total.output < previous.output ||
       (total.cached !== null && total.cached < previous.cached));
     const key = last && JSON.stringify([total, last]);
-    if (key && seen.has(key)) return null;
-    const restarted = previous && last && total.input < previous.input && total.output < previous.output &&
-      total.input === last.input && total.output === last.output;
+    if (key && last && seen.has(key)) {
+      const continues = previous && total.input === previous.input + last.input && total.output === previous.output + last.output;
+      if (seen.get(key) === epoch || !continues) return null;
+    }
+    const restarted = previous && last && (total.input !== previous.input || total.output !== previous.output) &&
+      total.input === last.input && total.output === last.output &&
+      (total.cached === null || last.cached === null || total.cached === last.cached);
     if ((dipped && !last) || restarted) {
-      seen.clear();
+      epoch++;
       previous = null;
       previousLast = null;
       covered = null;
+      recovering = false;
     }
-    if (key) seen.add(key);
+    if (key) seen.set(key, epoch);
 
     const baseline = covered ?? previous ?? zero;
     const stale = last && ((last.input === 0 && last.output === 0) ||
       (last.input === previousLast?.input && last.output === previousLast.output && last.cached === previousLast.cached));
-    const event = !stale && (!previous || dipped || covered) ? last : null;
+    const event = !stale && (!previous || dipped || recovering) ? last : null;
     const input = event?.input ?? Math.max(0, total.input - baseline.input);
     const output = event?.output ?? Math.max(0, total.output - baseline.output);
-    const cacheDelta = total.cached === null ? last?.cached ?? 0 : Math.max(0, total.cached - baseline.cached);
+    const cacheDelta = total.cached === null ? (!stale && last?.cached) || 0 : Math.max(0, total.cached - baseline.cached);
     const cached = Math.min(input, event?.cached ?? cacheDelta);
     const now = { ...total, cached: total.cached ?? baseline.cached + cached };
 
-    covered = now.input < baseline.input || now.output < baseline.output || now.cached < baseline.cached
-      ? { input: baseline.input + input, output: baseline.output + output, cached: baseline.cached + cached }
-      : null;
+    const credited = { input: baseline.input + input, output: baseline.output + output, cached: baseline.cached + cached };
+    recovering = now.input < credited.input || now.output < credited.output || now.cached < credited.cached;
+    covered = now.input < baseline.input || now.output < baseline.output || now.cached < baseline.cached ? credited : null;
     previous = now;
     previousLast = last;
     return { input: input - cached, output, cacheRead: cached, cacheWrite: 0 };
