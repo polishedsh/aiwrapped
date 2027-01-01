@@ -451,6 +451,19 @@ describe("fourth review", () => {
     await readCodex(src("codex", "codex", codexDir("cx-dip", events)), c, () => {});
     expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[200, 800, 30], [10, 60, 1], [30, 50, 5], [6, 4, 1], [12, 0, 3]]);
   });
+  it("counts all Codex output when interleaved totals dip only on other counters", async () => {
+    const usage = (input_tokens: number, cached_input_tokens: number, output_tokens: number) => ({ input_tokens, cached_input_tokens, output_tokens });
+    const events = [
+      { total_token_usage: usage(200_000_000, 180_000_000, 1_000_000), last_token_usage: usage(60_000, 50_000, 500) },
+      { total_token_usage: usage(199_900_000, 179_930_000, 1_000_100), last_token_usage: usage(61_000, 52_000, 400) },
+      { total_token_usage: usage(200_060_000, 180_054_000, 1_000_700), last_token_usage: usage(62_000, 54_000, 700) },
+      { total_token_usage: usage(199_960_000, 179_985_000, 1_000_700), last_token_usage: usage(63_000, 55_000, 600) },
+    ].map((info, i) => ({ timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } }));
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir("cx-interleaved", events)), c, () => {});
+    expect(c.usage.map((u) => u.output)).toEqual([500, 400, 700, 600]);
+    expect(c.usage.reduce((sum, u) => sum + u.output, 0)).toBe(2200);
+  });
   it.each(["stale", "zero"])("uses rising Codex totals when the last usage is %s", async (kind) => {
     const first = { input_tokens: 1000, cached_input_tokens: 800, output_tokens: 30 };
     const events = [

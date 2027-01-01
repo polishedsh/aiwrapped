@@ -74,7 +74,7 @@ function rolloutUsage() {
     const delta = (field: keyof Totals, value: number) => {
       const amount = event?.[field];
       if (amount == null) return Math.max(0, value - baseline[field]);
-      if (!previous || value < previous[field]) return amount;
+      if (!previous || dipped) return amount;
       if (previous[field] < credited[field]) return Math.max(amount, value - credited[field]);
       return value - previous[field];
     };
