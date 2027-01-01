@@ -515,6 +515,16 @@ describe("fourth review", () => {
       rows: [[100, 10, 100, 10, 20, 20], [200, 20, 100, 10, undefined, 20]],
       expected: [[80, 20, 10], [80, 20, 10]],
     },
+    {
+      name: "new run with the same last request and an exact replay",
+      rows: [[50, 5, 50, 5, 10, 10], [150, 15, 100, 10, 30, 20], [100, 10, 100, 10, 20, 20], [140, 14, 40, 4, 28, 8], [100, 10, 100, 10, 20, 20]],
+      expected: [[40, 10, 5], [80, 20, 10], [80, 20, 10], [32, 8, 4]],
+    },
+    {
+      name: "rising total with a mismatched last cache count",
+      rows: [[100, 10, 100, 10, 20, 20], [120, 12, 120, 12, 25, 20]],
+      expected: [[80, 20, 10], [15, 5, 2]],
+    },
   ])("accounts for a Codex $name", async ({ name, rows, expected }) => {
     const events = rows.map(([input, output, lastInput, lastOutput, cache, lastCache], i) => {
       const info = {

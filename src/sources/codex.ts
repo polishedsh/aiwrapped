@@ -58,8 +58,11 @@ function rolloutUsage() {
       const continues = previous && total.input === previous.input + last.input && total.output === previous.output + last.output;
       if (seen.get(key) === epoch || !continues) return null;
     }
-    const restarted = previous && last && !repeated && (total.input !== previous.input || total.output !== previous.output) &&
-      total.input === last.input && total.output === last.output;
+    const bothFell = previous && total.input < previous.input && total.output < previous.output;
+    const cacheMatches = last && total.cached === last.cached;
+    const restarted = previous && last && (total.input !== previous.input || total.output !== previous.output) &&
+      total.input === last.input && total.output === last.output &&
+      (bothFell ? !repeated || cacheMatches : !repeated && cacheMatches);
     if ((dipped && !last) || restarted || empty) {
       epoch++;
       previous = null;
