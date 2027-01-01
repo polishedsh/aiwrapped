@@ -42,14 +42,15 @@ function rolloutUsage() {
   let epoch = 0;
   let previous: Totals | null = null;
   let previousLast: ReturnType<typeof totals> = null;
-  let covered: Totals | null = null;
-  let recovering = false;
+  let baseline = { ...zero };
+  let credited = { ...zero };
 
   return (info: Json | undefined) => {
     const total = totals(info?.total_token_usage);
     if (!total) return null;
     const last = totals(info?.last_token_usage);
-    if (last && !total.input && !total.output && !last.input && !last.output) return null;
+    const empty = last && !total.input && !total.output && !last.input && !last.output;
+    const repeated = last && last.input === previousLast?.input && last.output === previousLast.output && last.cached === previousLast.cached;
     const dipped = previous && (total.input < previous.input || total.output < previous.output ||
       (total.cached !== null && total.cached < previous.cached));
     const key = last && JSON.stringify([total, last]);
@@ -57,31 +58,40 @@ function rolloutUsage() {
       const continues = previous && total.input === previous.input + last.input && total.output === previous.output + last.output;
       if (seen.get(key) === epoch || !continues) return null;
     }
-    const restarted = previous && last && (total.input !== previous.input || total.output !== previous.output) &&
-      total.input === last.input && total.output === last.output &&
-      (total.cached === null || last.cached === null || total.cached === last.cached);
-    if ((dipped && !last) || restarted) {
+    const restarted = previous && last && !repeated && (total.input !== previous.input || total.output !== previous.output) &&
+      total.input === last.input && total.output === last.output;
+    if ((dipped && !last) || restarted || empty) {
       epoch++;
       previous = null;
       previousLast = null;
-      covered = null;
-      recovering = false;
+      baseline = { ...zero };
+      credited = { ...zero };
+      if (empty) return null;
     }
     if (key) seen.set(key, epoch);
 
-    const baseline = covered ?? previous ?? zero;
-    const stale = last && ((last.input === 0 && last.output === 0) ||
-      (last.input === previousLast?.input && last.output === previousLast.output && last.cached === previousLast.cached));
-    const event = !stale && (!previous || dipped || recovering) ? last : null;
-    const input = event?.input ?? Math.max(0, total.input - baseline.input);
-    const output = event?.output ?? Math.max(0, total.output - baseline.output);
-    const cacheDelta = total.cached === null ? (!stale && last?.cached) || 0 : Math.max(0, total.cached - baseline.cached);
-    const cached = Math.min(input, event?.cached ?? cacheDelta);
+    const event = repeated || (last?.input === 0 && last.output === 0) ? null : last;
+    const delta = (field: keyof Totals, value: number) => {
+      const amount = event?.[field];
+      if (amount == null) return Math.max(0, value - baseline[field]);
+      if (!previous || value < previous[field]) return amount;
+      if (previous[field] < credited[field]) return Math.max(amount, value - credited[field]);
+      return value - previous[field];
+    };
+    const input = delta("input", total.input);
+    const output = delta("output", total.output);
+    const matching = last && input === last.input && output === last.output;
+    const cacheDelta = total.cached === null
+      ? (event || matching ? last?.cached ?? 0 : 0)
+      : restarted ? total.cached : delta("cached", total.cached);
+    const cached = Math.min(input, cacheDelta);
     const now = { ...total, cached: total.cached ?? baseline.cached + cached };
 
-    const credited = { input: baseline.input + input, output: baseline.output + output, cached: baseline.cached + cached };
-    recovering = now.input < credited.input || now.output < credited.output || now.cached < credited.cached;
-    covered = now.input < baseline.input || now.output < baseline.output || now.cached < baseline.cached ? credited : null;
+    const usage = { input, output, cached };
+    for (const field of ["input", "output", "cached"] as const) {
+      credited[field] = Math.max(now[field], (event ? credited : baseline)[field] + usage[field]);
+      baseline[field] = now[field] < baseline[field] ? credited[field] : now[field];
+    }
     previous = now;
     previousLast = last;
     return { input: input - cached, output, cacheRead: cached, cacheWrite: 0 };

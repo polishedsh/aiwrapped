@@ -477,6 +477,44 @@ describe("fourth review", () => {
     expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual([[6000, 4000, 200], [12000, 9000, 1000]]);
   });
   it.each([
+    {
+      name: "totals-only restart after an explicit zero",
+      rows: [[100, 10, 100, 10], [200, 20, 100, 10], [0, 0, 0, 0], [300, 30]],
+      expected: [[100, 0, 10], [100, 0, 10], [300, 0, 30]],
+    },
+    {
+      name: "dip with a stale last request",
+      rows: [[100, 10], [120, 10, 100, 10], [100, 10, 100, 10], [130, 11, 10, 1]],
+      expected: [[100, 0, 10], [20, 0, 0], [10, 0, 1]],
+    },
+    {
+      name: "restart with conflicting cache counts",
+      rows: [[1000, 100, undefined, undefined, 800], [100, 10, 100, 10, 20, 0], [200, 20, undefined, undefined, 30]],
+      expected: [[200, 800, 100], [80, 20, 10], [90, 10, 10]],
+    },
+    {
+      name: "gap while only output is recovering",
+      rows: [[100, 10, 100, 10], [120, 8, 20, 2], [130, 13, 10, 3], [230, 25, 10, 1]],
+      expected: [[100, 0, 10], [20, 0, 2], [10, 0, 3], [100, 0, 10]],
+    },
+    {
+      name: "matching requests with no second cache total",
+      rows: [[100, 10, 100, 10, 20, 20], [200, 20, 100, 10, undefined, 20]],
+      expected: [[80, 20, 10], [80, 20, 10]],
+    },
+  ])("accounts for a Codex $name", async ({ name, rows, expected }) => {
+    const events = rows.map(([input, output, lastInput, lastOutput, cache, lastCache], i) => {
+      const info = {
+        total_token_usage: { input_tokens: input, output_tokens: output, cached_input_tokens: cache },
+        last_token_usage: lastInput === undefined ? undefined : { input_tokens: lastInput, output_tokens: lastOutput, cached_input_tokens: lastCache },
+      };
+      return { timestamp: `2026-10-06T10:00:0${i}Z`, type: "event_msg", payload: { type: "token_count", info } };
+    });
+    const c = new Collector(window);
+    await readCodex(src("codex", "codex", codexDir(`cx-account-${name}`, events)), c, () => {});
+    expect(c.usage.map((u) => [u.input, u.cacheRead, u.output])).toEqual(expected);
+  });
+  it.each([
     { name: "reset", snapshots: [[100, 100], [200, 100], [0], [100, 100], [200, 100]], expected: [100, 100, 100, 100] },
     { name: "gap", snapshots: [[100, 100], [500, 20]], expected: [100, 400] },
     { name: "rebound", snapshots: [[1000, 1000], [900, 50], [1100]], expected: [1000, 50, 50] },
